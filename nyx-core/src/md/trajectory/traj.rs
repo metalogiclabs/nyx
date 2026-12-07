@@ -247,15 +247,21 @@ where
         // Grab the path here before we move stuff.
         let path_buf = cfg.actual_path(path);
 
-        // Build the states iterator -- this does require copying the current states but I can't either get a reference or a copy of all the states.
-        let states = if cfg.start_epoch.is_some() || cfg.end_epoch.is_some() || cfg.step.is_some() {
-            // Must interpolate the data!
+        // An explicit step requests interpolation; range bounds alone select
+        // stored states without changing their (possibly irregular) sampling.
+        let states = if let Some(step) = cfg.step {
             let start = cfg.start_epoch.unwrap_or_else(|| self.first().epoch());
             let end = cfg.end_epoch.unwrap_or_else(|| self.last().epoch());
-            let step = cfg.step.unwrap_or_else(|| 1.minutes());
             self.every_between(step, start, end).collect::<Vec<S>>()
         } else {
-            self.states.to_vec()
+            self.states
+                .iter()
+                .filter(|state| {
+                    cfg.start_epoch.map_or(true, |epoch| state.epoch() >= epoch)
+                        && cfg.end_epoch.map_or(true, |epoch| state.epoch() <= epoch)
+                })
+                .cloned()
+                .collect::<Vec<S>>()
         };
 
         // Build the schema
