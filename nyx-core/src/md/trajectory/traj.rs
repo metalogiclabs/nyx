@@ -36,6 +36,7 @@ use arrow::array::{Array, Float64Builder, StringBuilder};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use hifitime::TimeScale;
+use hifitime::efmt::{Formatter, consts::ISO8601_STD};
 use log::{info, warn};
 use parquet::arrow::ArrowWriter;
 use snafu::ResultExt;
@@ -206,7 +207,8 @@ where
         self.to_parquet(path, ExportCfg::default())
     }
 
-    /// Store this trajectory arc to a parquet file with the provided configuration
+    /// Store this trajectory arc to a parquet file with the provided configuration.
+    /// Epochs are encoded in UTC with nine fractional digits to retain nanoseconds.
     pub fn to_parquet_with_cfg<P: AsRef<Path>>(
         &self,
         path: P,
@@ -232,7 +234,8 @@ where
         Ok(())
     }
 
-    /// Store this trajectory arc to a parquet file with the provided configuration
+    /// Store this trajectory arc to a parquet file with the provided configuration.
+    /// Epochs are encoded in UTC with nine fractional digits to retain nanoseconds.
     pub fn to_parquet<P: AsRef<Path>>(
         &self,
         path: P,
@@ -244,15 +247,21 @@ where
         // Grab the path here before we move stuff.
         let path_buf = cfg.actual_path(path);
 
-        // Build the states iterator -- this does require copying the current states but I can't either get a reference or a copy of all the states.
-        let states = if cfg.start_epoch.is_some() || cfg.end_epoch.is_some() || cfg.step.is_some() {
-            // Must interpolate the data!
+        // An explicit step requests interpolation; range bounds alone select
+        // stored states without changing their (possibly irregular) sampling.
+        let states = if let Some(step) = cfg.step {
             let start = cfg.start_epoch.unwrap_or_else(|| self.first().epoch());
             let end = cfg.end_epoch.unwrap_or_else(|| self.last().epoch());
-            let step = cfg.step.unwrap_or_else(|| 1.minutes());
             self.every_between(step, start, end).collect::<Vec<S>>()
         } else {
-            self.states.to_vec()
+            self.states
+                .iter()
+                .filter(|state| {
+                    cfg.start_epoch.map_or(true, |epoch| state.epoch() >= epoch)
+                        && cfg.end_epoch.map_or(true, |epoch| state.epoch() <= epoch)
+                })
+                .cloned()
+                .collect::<Vec<S>>()
         };
 
         // Build the schema
@@ -328,7 +337,10 @@ where
         // Epochs
         let mut utc_epoch = StringBuilder::new();
         for s in &states {
-            utc_epoch.append_value(s.epoch().to_time_scale(TimeScale::UTC).to_isoformat());
+            // to_isoformat() truncates to microseconds; retain Epoch nanoseconds.
+            utc_epoch.append_value(
+                Formatter::new(s.epoch().to_time_scale(TimeScale::UTC), ISO8601_STD).to_string(),
+            );
         }
         record.push(Arc::new(utc_epoch.finish()));
 
@@ -434,6 +446,7 @@ where
     }
 
     /// Export the difference in RIC from of this trajectory compare to the "other" trajectory in parquet format.
+    /// Epochs are encoded in UTC with nine fractional digits to retain nanoseconds.
     ///
     /// # Notes
     /// + The RIC frame accounts for the transport theorem by performing a finite differencing of the RIC frame.
@@ -553,7 +566,10 @@ where
         // Epochs (both match for self and others)
         let mut utc_epoch = StringBuilder::new();
         for s in &self_states {
-            utc_epoch.append_value(s.epoch().to_time_scale(TimeScale::UTC).to_isoformat());
+            // to_isoformat() truncates to microseconds; retain Epoch nanoseconds.
+            utc_epoch.append_value(
+                Formatter::new(s.epoch().to_time_scale(TimeScale::UTC), ISO8601_STD).to_string(),
+            );
         }
         record.push(Arc::new(utc_epoch.finish()));
 
