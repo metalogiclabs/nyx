@@ -77,7 +77,7 @@ impl PyProcessNoise {
         disable_time: Duration,
         local_frame: Option<LocalFrame>,
     ) -> Self {
-        let inner = ProcessNoise3D::from_velocity_km_s(
+        let inner = ProcessNoise3D::from_velocity_stddev_km_s(
             &[vx_m_s * 1e-3, vy_m_s * 1e-3, vz_m_s * 1e-3],
             noise_duration,
             disable_time,
@@ -110,7 +110,7 @@ impl PyProcessNoise {
         y_decay_s: Option<f64>,
         z_decay_s: Option<f64>,
     ) -> Self {
-        let mut inner = ProcessNoise3D::from_diagonal(
+        let mut inner = ProcessNoise3D::from_accel_stddev_km_s2(
             &[ax_m_s2 * 1e-3, ay_m_s2 * 1e-3, az_m_s2 * 1e-3],
             disable_time,
             local_frame,

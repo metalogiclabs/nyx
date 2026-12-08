@@ -107,7 +107,8 @@ impl<A: DimName> ProcessNoise<A>
 where
     DefaultAllocator: Allocator<A> + Allocator<A, A>,
 {
-    /// Initialize a state noise compensation structure from the diagonal values
+    /// Initialize a state noise compensation structure from covariance diagonal values.
+    /// For 3D acceleration noise, values have units of (km/s^2)^2, not km/s^2.
     pub fn from_diagonal(
         values: &[f64],
         disable_time: Duration,
@@ -228,17 +229,22 @@ where
                         action: "rotating SNC from definition frame into state frame",
                     })?;
 
-                // Note: the SNC must be a diagonal matrix, so we only update the diagonals!
+                // The input noise is diagonal in its definition frame, but its
+                // covariance generally is not diagonal in the state frame.
                 match A::DIM {
                     3 => {
                         let new_snc = dcm.rot_mat
                             * snc_matrix.fixed_view::<3, 3>(0, 0)
                             * dcm.rot_mat.transpose();
                         for i in 0..A::DIM {
-                            snc_matrix[(i, i)] = new_snc[(i, i)];
+                            for j in 0..A::DIM {
+                                snc_matrix[(i, j)] = new_snc[(i, j)];
+                            }
                         }
                     }
                     6 => {
+                        // Retain existing 6D behavior until its two-block noise
+                        // transport convention is established independently.
                         let new_snc = dcm.state_dcm()
                             * snc_matrix.fixed_view::<6, 6>(0, 0)
                             * dcm.transpose().state_dcm();
@@ -294,7 +300,30 @@ where
 }
 
 impl ProcessNoise3D {
-    /// Initialize the process noise from velocity errors over time
+    /// Construct acceleration covariance from one-sigma accelerations in km/s^2.
+    pub fn from_accel_stddev_km_s2(
+        sigma: &[f64; 3],
+        disable_time: Duration,
+        local_frame: Option<LocalFrame>,
+    ) -> Self {
+        Self::from_diagonal(&sigma.map(|s| s * s), disable_time, local_frame)
+    }
+
+    /// Construct acceleration covariance for a one-sigma velocity change in km/s
+    /// over a single constant-acceleration interval of `noise_duration`.
+    pub fn from_velocity_stddev_km_s(
+        sigma: &[f64; 3],
+        noise_duration: Duration,
+        disable_time: Duration,
+        local_frame: Option<LocalFrame>,
+    ) -> Self {
+        let dt = noise_duration.to_seconds();
+        Self::from_accel_stddev_km_s2(&sigma.map(|s| s / dt), disable_time, local_frame)
+    }
+
+    /// Legacy constructor: divides each supplied tuning value by the duration
+    /// and stores it directly as a covariance diagonal. For velocity standard
+    /// deviations, use `from_velocity_stddev_km_s` instead.
     pub fn from_velocity_km_s(
         velocity_noise: &[f64; 3],
         noise_duration: Duration,
@@ -352,4 +381,56 @@ fn test_snc_init() {
         OVector::<f64, U3>::new(diag_val, diag_val, diag_val)
     );
     assert_eq!(snc_vel.local_frame, Some(LocalFrame::RIC));
+}
+
+#[test]
+fn od_noise_preserves_rotated_covariance() {
+    use anise::constants::frames::EARTH_J2000;
+    use crate::time::Unit;
+
+    let epoch = Epoch::from_et_seconds(0.0);
+    let r = 7000.0 / 2.0_f64.sqrt();
+    let v = 7.5 / 2.0_f64.sqrt();
+    let orbit = Orbit::cartesian(r, r, 0.0, -v, v, 0.0, epoch, EARTH_J2000);
+    let dt = 1 * Unit::Second;
+    for (diag, expected_xy) in [
+        ([4.0, 0.0, 0.0], 2.0),
+        ([4.0, 1.0, 2.0], 1.5),
+        ([1.0, 1.0, 1.0], 0.0),
+    ] {
+        let noise = ProcessNoise3D::from_diagonal(&diag, 2 * Unit::Minute, Some(LocalFrame::RIC));
+        let q = noise.propagate::<U6>(orbit, dt).unwrap().unwrap();
+        assert!((q[(3, 4)] - expected_xy).abs() < 1e-12, "{q}");
+        assert!((q[(4, 3)] - expected_xy).abs() < 1e-12, "{q}");
+        assert!((q[(3, 3)] - (diag[0] + diag[1]) / 2.0).abs() < 1e-12);
+        assert!((q[(0, 4)] - expected_xy / 2.0).abs() < 1e-12);
+    }
+    let noise = ProcessNoise3D::from_diagonal(&[4.0, 0.0, 0.0], 2 * Unit::Minute, None);
+    let q = noise.propagate::<U6>(orbit, dt).unwrap().unwrap();
+    assert_eq!(q[(3, 3)], 4.0);
+    assert_eq!(q[(3, 4)], 0.0);
+}
+
+#[test]
+fn od_noise_stddev_constructor_contracts() {
+    use anise::constants::frames::EARTH_J2000;
+    use crate::time::Unit;
+
+    let epoch = Epoch::from_et_seconds(0.0);
+    let orbit = Orbit::cartesian(7000.0, 0.0, 0.0, 0.0, 7.5, 0.0, epoch, EARTH_J2000);
+    let dt = 60 * Unit::Second;
+    let sigma = [1e-9, 2e-9, 0.0];
+    let accel = ProcessNoise3D::from_accel_stddev_km_s2(&sigma, 2 * Unit::Minute, None);
+    let q = accel.propagate::<U6>(orbit, dt).unwrap().unwrap();
+    for (i, s) in sigma.iter().enumerate() {
+        let expected = (s * 60.0).powi(2);
+        assert!((q[(i + 3, i + 3)] - expected).abs() <= 1e-12 * expected);
+    }
+    let sigma_v = [1e-3, 2e-3, 0.0];
+    let vel = ProcessNoise3D::from_velocity_stddev_km_s(&sigma_v, dt, 2 * Unit::Minute, None);
+    let q = vel.propagate::<U6>(orbit, dt).unwrap().unwrap();
+    for (i, s) in sigma_v.iter().enumerate() {
+        let expected = s * s;
+        assert!((q[(i + 3, i + 3)] - expected).abs() <= 1e-12 * expected);
+    }
 }
