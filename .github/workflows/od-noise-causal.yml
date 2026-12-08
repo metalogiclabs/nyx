@@ -86,9 +86,23 @@ jobs:
                   ('    AtmDensity, Drag, PointMasses, SolarPressure, SolidTides, TidalPerturber,', '    AtmDensity, Drag, PointMasses, SolarPressure,'),
                   ('    sm.add_class::<SolidTides>()?;\n', ''),
                   ('    sm.add_class::<TidalPerturber>()?;\n', ''),
+                  ('use nyx_space::od::position::PositionDevice;\n', ''),
+                  ('    sm.add_class::<PositionDevice>()?;\n', ''),
+                  ('    sm.add_class::<py_od::PySpacecraftPositionODProcess>()?;\n', ''),
+                  ('    sm.add_class::<py_od::PySpacecraftPositionODSolution>()?;\n', ''),
+                  ('    sm.add_class::<py_od::PositionTrackingArcSim>()?;\n', ''),
+                  ('    sm.add_class::<py_od::PyPositionResidual>()?;\n', ''),
               ])
+              # The remaining position-only wrappers depend on a premium
+              # module. Omit those wrappers from this test-only wheel.
+              p = Path("nyx-py/src/py_od.rs")
+              s = p.read_text()
+              begin = s.index("use nyx_space::od::position::PositionDevice;")
+              end = s.index('#[derive(Clone)]\n#[pyclass(from_py_object, name = "SpacecraftODSolution")]', begin)
+              assert s.count("use nyx_space::od::position::PositionDevice;") == 1
+              p.write_text(s[:begin] + s[end:])
           PY
-          git diff -- nyx-core/src/dynamics/sequence/config.rs nyx-core/src/dynamics/sequence/python.rs nyx-py/src/lib.rs Cargo.toml
+          git diff -- nyx-core/src/dynamics/sequence/config.rs nyx-core/src/dynamics/sequence/python.rs nyx-py/src/lib.rs nyx-py/src/py_od.rs Cargo.toml
           cargo generate-lockfile
           sha256sum Cargo.lock
       - name: Rust native regression
