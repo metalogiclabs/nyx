@@ -385,36 +385,59 @@ fn test_snc_init() {
 
 #[test]
 fn od_noise_preserves_rotated_covariance() {
-    use anise::constants::frames::EARTH_J2000;
     use crate::time::Unit;
+    use anise::constants::frames::EARTH_J2000;
 
     let epoch = Epoch::from_et_seconds(0.0);
-    let r = 7000.0 / 2.0_f64.sqrt();
-    let v = 7.5 / 2.0_f64.sqrt();
-    let orbit = Orbit::cartesian(r, r, 0.0, -v, v, 0.0, epoch, EARTH_J2000);
-    let dt = 1 * Unit::Second;
-    for (diag, expected_xy) in [
-        ([4.0, 0.0, 0.0], 2.0),
-        ([4.0, 1.0, 2.0], 1.5),
-        ([1.0, 1.0, 1.0], 0.0),
-    ] {
-        let noise = ProcessNoise3D::from_diagonal(&diag, 2 * Unit::Minute, Some(LocalFrame::RIC));
+    let dt = 2 * Unit::Second;
+    for angle_deg in [-135.0_f64, -90.0, -45.0, 0.0, 30.0, 45.0, 90.0, 135.0] {
+        let (s, c) = angle_deg.to_radians().sin_cos();
+        let orbit = Orbit::cartesian(
+            7000.0 * c,
+            7000.0 * s,
+            0.0,
+            -7.5 * s,
+            7.5 * c,
+            0.0,
+            epoch,
+            EARTH_J2000,
+        );
+        for diag in [[4.0, 0.0, 0.0], [4.0, 1.0, 2.0], [1.0, 1.0, 1.0]] {
+            let noise =
+                ProcessNoise3D::from_diagonal(&diag, 2 * Unit::Minute, Some(LocalFrame::RIC));
+            let q = noise.propagate::<U6>(orbit, dt).unwrap().unwrap();
+
+            // Analytical rotation about Z, independent of ANISE's DCM.
+            let xy = (diag[0] - diag[1]) * c * s;
+            let cov = [
+                [diag[0] * c * c + diag[1] * s * s, xy, 0.0],
+                [xy, diag[0] * s * s + diag[1] * c * c, 0.0],
+                [0.0, 0.0, diag[2]],
+            ];
+            // For dt=2, both dt^2/2 and dt equal 2, so all four
+            // position/velocity blocks must be exactly 4*C.
+            for i in 0..6 {
+                for j in 0..6 {
+                    let expected = 4.0 * cov[i % 3][j % 3];
+                    assert!(
+                        (q[(i, j)] - expected).abs() < 1e-10,
+                        "angle={angle_deg}, diag={diag:?}, ({i}, {j}): {} vs {expected}",
+                        q[(i, j)]
+                    );
+                }
+            }
+        }
+        let noise = ProcessNoise3D::from_diagonal(&[4.0, 0.0, 0.0], 2 * Unit::Minute, None);
         let q = noise.propagate::<U6>(orbit, dt).unwrap().unwrap();
-        assert!((q[(3, 4)] - expected_xy).abs() < 1e-12, "{q}");
-        assert!((q[(4, 3)] - expected_xy).abs() < 1e-12, "{q}");
-        assert!((q[(3, 3)] - (diag[0] + diag[1]) / 2.0).abs() < 1e-12);
-        assert!((q[(0, 4)] - expected_xy / 2.0).abs() < 1e-12);
+        assert_eq!(q[(3, 3)], 16.0);
+        assert_eq!(q[(3, 4)], 0.0);
     }
-    let noise = ProcessNoise3D::from_diagonal(&[4.0, 0.0, 0.0], 2 * Unit::Minute, None);
-    let q = noise.propagate::<U6>(orbit, dt).unwrap().unwrap();
-    assert_eq!(q[(3, 3)], 4.0);
-    assert_eq!(q[(3, 4)], 0.0);
 }
 
 #[test]
 fn od_noise_stddev_constructor_contracts() {
-    use anise::constants::frames::EARTH_J2000;
     use crate::time::Unit;
+    use anise::constants::frames::EARTH_J2000;
 
     let epoch = Epoch::from_et_seconds(0.0);
     let orbit = Orbit::cartesian(7000.0, 0.0, 0.0, 0.0, 7.5, 0.0, epoch, EARTH_J2000);
