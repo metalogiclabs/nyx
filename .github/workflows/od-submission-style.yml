@@ -1,0 +1,25 @@
+name: OD submission style
+on:
+  push:
+    branches:
+      - qualification/od-noise-style-20261208
+permissions:
+  contents: read
+jobs:
+  style:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check changed Rust files
+        run: rustfmt --edition 2024 --check nyx-core/src/od/snc.rs nyx-py/src/py_od.rs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check new Python regression
+        run: |
+          python -m pip install ruff
+          cd nyx-py
+          ruff check tests/test_process_noise_sigma.py
