@@ -1,0 +1,29 @@
+name: Focused OD noise qualification
+on:
+  push:
+    branches:
+      - qualification/od-noise-20261208
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_BUILD_JOBS: 2
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Native 3D covariance and standard-deviation regressions
+        run: cargo test -p nyx-space --no-default-features --lib od_noise_ -- --nocapture
+  bindings:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check Python bindings using the repository's existing configuration
+        run: cargo check -p nyx-py
